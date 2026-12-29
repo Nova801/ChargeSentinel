@@ -1,0 +1,65 @@
+
+# ==============================
+# Android Studio
+# ==============================
+.idea/
+*.iml
+.navigation/
+captures/
+
+# ==============================
+# Android SDK
+# ==============================
+local.properties
+
+# ==============================
+# Gradle
+# ==============================
+.gradle/
+**/build/
+.kotlin/
+
+# 保留 gradle/wrapper 和 Gradle Wrapper 脚本
+
+# ==============================
+# Build outputs
+# ==============================
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# ==============================
+# Logs
+# ==============================
+*.log
+
+# ==============================
+# Signing keys - NEVER COMMIT
+# ==============================
+*.jks
+*.keystore
+key.properties
+
+# ==============================
+# Secrets and local environment
+# ==============================
+.env
+.env.*
+secrets.properties
+secrets/
+credentials/
+
+# ==============================
+# OS generated files
+# ==============================
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ==============================
+# Temporary files
+# ==============================
+*.tmp
+*.swp
+*.bak
