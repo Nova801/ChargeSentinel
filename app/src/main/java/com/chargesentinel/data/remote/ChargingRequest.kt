@@ -12,6 +12,12 @@ class ChargingRequest private constructor(
     internal val url: HttpUrl,
     internal val headers: Headers,
 ) {
+    internal fun normalizedText(): String = buildString {
+        fun quoted(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+        append("curl ").append(quoted(url.toString()))
+        for ((name, value) in headers) append(" -H ").append(quoted("$name: $value"))
+    }
+
     companion object {
         private const val HOST = "charger-user.confong.cn"
         private const val PATH = "/user/devices"

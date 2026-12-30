@@ -31,9 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.chargesentinel.R
+import com.chargesentinel.data.local.DashboardPreferences
 import com.chargesentinel.domain.model.StationSnapshot
-import com.chargesentinel.ui.AuthorizationState
-import com.chargesentinel.ui.ChargeSentinelState
+import com.chargesentinel.data.session.AuthorizationState
+import com.chargesentinel.data.session.ChargeSentinelState
 import com.chargesentinel.ui.components.PageList
 import com.chargesentinel.ui.components.Panel
 import com.chargesentinel.ui.components.StatusLabel
@@ -41,6 +42,7 @@ import com.chargesentinel.ui.components.SupportingText
 import com.chargesentinel.ui.components.WarningPanel
 import com.chargesentinel.ui.components.displayTime
 import com.chargesentinel.ui.components.formatDistance
+import com.chargesentinel.ui.components.retryDeadlineText
 import com.chargesentinel.ui.theme.HeroAccent
 import com.chargesentinel.ui.theme.HeroBackground
 import com.chargesentinel.ui.theme.HeroForeground
@@ -52,29 +54,45 @@ internal fun DashboardScreen(
     state: ChargeSentinelState,
     onRefresh: () -> Unit,
     onFavorite: (String) -> Unit,
+    onDashboardChange: ((DashboardPreferences) -> DashboardPreferences) -> Unit,
     onSettings: () -> Unit,
     onMonitor: () -> Unit,
+    onStopMonitoring: () -> Unit,
 ) {
     var search by rememberSaveable { mutableStateOf("") }
-    var onlyFree by rememberSaveable { mutableStateOf(false) }
-    var onlyFavorites by rememberSaveable { mutableStateOf(false) }
-    var distanceOrder by rememberSaveable { mutableStateOf(true) }
-    val visible = remember(state.stations, state.favoriteIds, search, onlyFree, onlyFavorites, distanceOrder) {
+    val preferences = state.dashboard
+    val visible = remember(state.stations, state.favoriteIds, search, preferences) {
         val term = search.trim()
         val filtered = state.stations.filter { station ->
             (station.stationName.contains(term, ignoreCase = true) || station.qrNo.contains(term)) &&
-                (!onlyFree || (station.free ?: 0) > 0) &&
-                (!onlyFavorites || station.qrNo in state.favoriteIds)
+                (!preferences.onlyFree || (station.free ?: 0) > 0) &&
+                (!preferences.onlyFavorites || station.qrNo in state.favoriteIds)
         }
-        if (distanceOrder) filtered.sortedBy { it.distanceMeters } else filtered
+        if (preferences.distanceOrder) filtered.sortedBy { it.distanceMeters } else filtered
     }
 
     PageList {
-        item { OverviewSummary(state, onMonitor) }
+        item { OverviewSummary(state, onMonitor, onStopMonitoring) }
+        if (state.snapshotStale && state.queryError == null) {
+            item { WarningPanel("上次保存的设备状态", "刷新后可查看当前空闲位。") }
+        }
         if (state.isQuerying) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (state.queryError == null) state.retryNotBefore?.let { deadline ->
+            item { WarningPanel("查询频率受限", deadline.retryDeadlineText()) }
+        }
         state.queryError?.let { error ->
             item {
-                WarningPanel(if (state.lastSuccess != null) "刷新失败 · 保留上次结果" else "查询失败", error)
+                val action = if (state.isMonitoring) "监控查询失败" else "查询失败"
+                WarningPanel(if (state.lastSuccess != null) "$action · 显示上次结果" else action, error) {
+                    state.retryNotBefore?.let { Text(it.retryDeadlineText(), style = MaterialTheme.typography.bodyMedium) }
+                    val retryAt = state.monitorRetryAt
+                    if (state.monitorRetryQueued) {
+                        Text("已安排重试，将在最短查询间隔后执行。", style = MaterialTheme.typography.bodyMedium)
+                    } else if (retryAt != null) {
+                        Text("预计 ${retryAt.displayTime()} 自动重试。", style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = onRefresh, enabled = state.canRetryMonitor) { Text("重试查询") }
+                    }
+                }
             }
         }
         item { Text("充电设备", style = MaterialTheme.typography.titleLarge) }
@@ -83,6 +101,7 @@ internal fun DashboardScreen(
             item {
                 Panel {
                     when {
+                        state.isRestoring -> SupportingText("正在读取本机授权和设备记录…")
                         state.authorization == AuthorizationState.MISSING -> {
                             Text("导入查询授权", style = MaterialTheme.typography.titleMedium)
                             SupportingText("选择已经在电脑端验证过的 cURL 文件，就能查询实时设备状态。")
@@ -95,7 +114,7 @@ internal fun DashboardScreen(
                         state.isQuerying -> SupportingText("正在查询设备…")
                         else -> {
                             SupportingText("查询成功后将在这里显示设备列表。")
-                            Button(onClick = onRefresh, enabled = !state.isBusy) { Text("查询设备") }
+                            Button(onClick = onRefresh, enabled = state.canQuery) { Text("查询设备") }
                         }
                     }
                 }
@@ -114,9 +133,9 @@ internal fun DashboardScreen(
                     Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilterChip(onlyFree, { onlyFree = !onlyFree }, label = { Text("只看空闲") })
-                    FilterChip(onlyFavorites, { onlyFavorites = !onlyFavorites }, label = { Text("只看收藏") })
-                    FilterChip(distanceOrder, { distanceOrder = !distanceOrder }, label = { Text("距离优先") })
+                    FilterChip(preferences.onlyFree, { onDashboardChange { it.copy(onlyFree = !it.onlyFree) } }, label = { Text("只看空闲") })
+                    FilterChip(preferences.onlyFavorites, { onDashboardChange { it.copy(onlyFavorites = !it.onlyFavorites) } }, label = { Text("只看收藏") })
+                    FilterChip(preferences.distanceOrder, { onDashboardChange { it.copy(distanceOrder = !it.distanceOrder) } }, label = { Text("距离优先") })
                 }
                 SupportingText("显示 ${visible.size} / ${state.stations.size} 台")
             }
@@ -129,7 +148,7 @@ internal fun DashboardScreen(
 }
 
 @Composable
-private fun OverviewSummary(state: ChargeSentinelState, onMonitor: () -> Unit) {
+private fun OverviewSummary(state: ChargeSentinelState, onMonitor: () -> Unit, onStopMonitoring: () -> Unit) {
     val selectedIds = state.monitor.selectedIds
     val inScope = if (selectedIds.isEmpty()) state.stations else state.stations.filter { it.qrNo in selectedIds }
     val knownCounts = inScope.mapNotNull { it.free }
@@ -153,11 +172,15 @@ private fun OverviewSummary(state: ChargeSentinelState, onMonitor: () -> Unit) {
             HorizontalDivider(color = HeroMuted.copy(alpha = 0.25f))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("监控未启动", style = MaterialTheme.typography.labelMedium)
+                    Text(state.monitorMessage, style = MaterialTheme.typography.labelMedium)
                     val last = state.lastSuccess?.displayTime()?.let { "最近成功查询 $it" } ?: "等待首次查询"
                     Text(last, color = HeroMuted, style = MaterialTheme.typography.labelMedium)
                 }
-                TextButton(onClick = onMonitor) { Text("配置监控", color = HeroAccent) }
+                if (state.isMonitoring) {
+                    TextButton(onClick = onStopMonitoring) { Text("停止监控", color = HeroAccent) }
+                } else {
+                    TextButton(onClick = onMonitor) { Text("配置监控", color = HeroAccent) }
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.chargesentinel
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -16,6 +17,15 @@ import org.junit.runner.RunWith
 class BasicNavigationTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun startMonitoringIsVisibleBeforeAuthorizationAndLinksToSettings() {
+        compose.onNodeWithText("监控").performClick()
+        compose.onNodeWithText("开始监控").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText("请在设置中导入授权并验证。").assertIsDisplayed()
+        compose.onNodeWithText("前往设置").performClick()
+        compose.onNodeWithText("导入授权").assertIsDisplayed()
+    }
 
     @Test
     fun opensAllTabsAndKeepsMonitorSettings() {

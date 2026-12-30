@@ -3,8 +3,13 @@ package com.chargesentinel.data.remote
 import com.chargesentinel.data.remote.ChargingException.Kind
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -54,6 +59,7 @@ internal class ChargingApi(private val client: OkHttpClient = HttpClient.instanc
             )
             429 -> throw ChargingException(
                 Kind.RATE_LIMITED, "HTTP 429，触发频率限制，请遵循平台要求", status,
+                retryAfter = response.header("Retry-After"),
             )
             in 400..499 -> throw ChargingException(
                 Kind.REQUEST_REJECTED, "HTTP $status，请求未被接受", status,
@@ -91,12 +97,14 @@ internal class ChargingApi(private val client: OkHttpClient = HttpClient.instanc
         return readByteArray()
     }
 
-    private fun networkFailure(error: IOException): ChargingException =
-        if (error is InterruptedIOException) {
-            ChargingException(Kind.TIMEOUT, "查询超时，请检查网络连接")
-        } else {
-            ChargingException(Kind.NETWORK, "网络连接或 TLS 验证失败")
-        }
+    private fun networkFailure(error: IOException): ChargingException = when (error) {
+        is InterruptedIOException -> ChargingException(Kind.TIMEOUT, "查询超时，请检查网络连接")
+        is UnknownHostException -> ChargingException(Kind.NETWORK, "无法解析充电服务地址，请检查网络连接")
+        is SSLPeerUnverifiedException -> ChargingException(Kind.NETWORK, "HTTPS 对端身份验证失败")
+        is SSLException -> ChargingException(Kind.NETWORK, "HTTPS 安全连接失败")
+        is ConnectException, is NoRouteToHostException -> ChargingException(Kind.NETWORK, "暂时无法连接充电服务")
+        else -> ChargingException(Kind.NETWORK, "查询连接中断，请稍后重试")
+    }
 
     private companion object {
         const val MAX_BODY_BYTES = 2L * 1024 * 1024

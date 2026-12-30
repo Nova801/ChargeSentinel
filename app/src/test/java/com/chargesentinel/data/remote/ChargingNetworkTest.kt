@@ -3,18 +3,33 @@ package com.chargesentinel.data.remote
 import com.chargesentinel.data.remote.ChargingException.Kind
 import com.chargesentinel.data.repository.ChargingRepository
 import com.chargesentinel.domain.model.StationSnapshot
+import com.chargesentinel.domain.monitor.MonitorConfig
+import com.chargesentinel.domain.monitor.MonitorEnd
+import com.chargesentinel.domain.monitor.MonitorEngine
+import com.chargesentinel.domain.monitor.MonitorQueryResult.Failure
+import com.chargesentinel.domain.monitor.MonitorQueryResult.Failure.Reason
+import com.chargesentinel.domain.monitor.MonitorUpdate
+import com.chargesentinel.domain.monitor.MonitorRetry
 import java.io.ByteArrayOutputStream
 import java.net.Proxy
+import java.net.SocketException
+import java.net.UnknownHostException
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
@@ -35,6 +50,15 @@ class ChargingNetworkTest {
     val server = MockWebServer()
 
     private val queryUrl = "https://charger-user.confong.cn/user/devices?latitude=37.80&longitude=112.60"
+
+    @Test
+    fun normalizedAuthorizationRoundTripsQuotedHeaders() {
+        val request = ChargingRequest.fromCurl("curl '$queryUrl' -H \"Cookie: token=it's-a-test\" -H 'Host: ignore.example'")
+        val restored = ChargingRequest.fromCurl(request.normalizedText())
+        assertEquals(request.url, restored.url)
+        assertEquals("token=it's-a-test", restored.headers["Cookie"])
+        assertNull(restored.headers["Host"])
+    }
     private val fetchedAt = Instant.parse("2026-01-01T00:00:00Z")
     private val validRow = """{
         "qrNo":"012345678", "stationName":" 海南岛 ", "distance":"177.5",
@@ -203,6 +227,83 @@ class ChargingNetworkTest {
         requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
         job.cancelAndJoin()
         assertTrue(cancelled.await(1, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun separatesDnsConnectionAndTlsFailuresWithoutShowingLowLevelDetails() {
+        val cases = listOf(
+            UnknownHostException("private example") to "无法解析充电服务地址，请检查网络连接",
+            SocketException("private example") to "查询连接中断，请稍后重试",
+            SSLHandshakeException("private example") to "HTTPS 安全连接失败",
+            SSLPeerUnverifiedException("private example") to "HTTPS 对端身份验证失败",
+        )
+        for ((cause, message) in cases) {
+            val client = HttpClient.instance.newBuilder().addInterceptor { throw cause }.build()
+            val error = expectFailure(Kind.NETWORK, repository(client))
+            assertEquals(message, error.message)
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun retriesRespectThe429DeadlineFormatsAndIgnoreAbsentOrInvalidHeaders() = runBlocking {
+        val future = fetchedAt.plusSeconds(125)
+        val httpDate = DateTimeFormatter.RFC_1123_DATE_TIME.format(future.atZone(ZoneOffset.UTC))
+        val cases = listOf(
+            "120" to fetchedAt.plusSeconds(120), httpDate to future, null to null, "-1" to null,
+            "0" to null, "invalid" to null, "9223372036854775807" to null,
+        )
+        val repository = repository()
+        for ((header, expected) in cases) {
+            val response = MockResponse().setResponseCode(429)
+            if (header != null) response.setHeader("Retry-After", header)
+            server.enqueue(response)
+            val error = repository.fetchForMonitor(config()) as Failure
+            assertEquals(Reason.RATE_LIMITED, error.reason)
+            assertEquals(header, expected, error.retryNotBefore)
+        }
+        assertEquals(cases.size, server.requestCount)
+    }
+
+    @Test
+    fun actual401And403ResponsesStopMonitoringWithoutPublishingTheResponseAsAvailability() = runBlocking {
+        val repository = repository()
+        for (status in listOf(401, 403)) {
+            server.enqueue(MockResponse().setResponseCode(status).setBody(payload(validRow)))
+            val updates = mutableListOf<MonitorUpdate>()
+            val retry = MonitorRetry()
+            val finish = MonitorEngine().run(MonitorConfig(60, 1), { repository.fetchForMonitor(config()) }, {
+                updates.add(it)
+                if (it is MonitorUpdate.Failed) retry.request()
+            }, retry = retry) as MonitorEnd.Rejected
+            assertEquals(Reason.AUTHORIZATION, finish.error.reason)
+            assertEquals(listOf(MonitorUpdate.Querying, MonitorUpdate.Failed(finish.error, null)), updates)
+        }
+        assertEquals(2, server.requestCount)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun transportAndServerFailuresKeepTheBaselineThroughRecoveryAndTheNextIncrease() = runTest {
+        val repository = repository()
+        server.enqueue(MockResponse().setHeader("Connection", "close").setBody(payload(validRow)))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        server.enqueue(MockResponse().setResponseCode(500))
+        respond("{}")
+        respond(validRow)
+        respond(validRow.replace("\"useNum\":7", "\"useNum\":6"))
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "90"))
+        val outcomes = ArrayDeque(List(7) { repository.fetchForMonitor(config()) })
+        val updates = mutableListOf<MonitorUpdate>()
+        val finish = MonitorEngine { currentTime }.run(MonitorConfig(60, 120), { outcomes.removeFirst() }, updates::add)
+        val failures = updates.filterIsInstance<MonitorUpdate.Failed>()
+        assertEquals(listOf(Reason.NETWORK, Reason.SERVICE, Reason.INVALID_DATA, Reason.RATE_LIMITED), failures.map { it.error.reason })
+        assertEquals(listOf(120, 240, 480, null), failures.map { it.retryInSeconds })
+        val snapshots = updates.filterIsInstance<MonitorUpdate.Refreshed>()
+        assertEquals(listOf(listOf(2), emptyList<Int>(), listOf(3)), snapshots.map { update -> update.changes.map { it.currentFree } })
+        assertEquals(2, snapshots.last().changes.single().previousFree)
+        assertEquals(MonitorEnd.Rejected(failures.last().error), finish)
+        assertEquals(fetchedAt.plusSeconds(90), failures.last().error.retryNotBefore)
     }
 
     private fun repository(client: OkHttpClient = HttpClient.instance): ChargingRepository {

@@ -23,6 +23,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,19 +50,22 @@ private enum class Destination(val route: String, val title: String, val icon: I
 }
 
 @Composable
-internal fun ChargeSentinelApp(viewModel: ChargeSentinelViewModel) {
+internal fun ChargeSentinelApp(viewModel: ChargeSentinelViewModel, overviewRequest: Int) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: Destination.OVERVIEW.route
 
     fun open(destination: Destination) {
-        if (currentRoute == destination.route) return
+        if (navController.currentDestination?.route == destination.route) return
         navController.navigate(destination.route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
         }
+    }
+    LaunchedEffect(overviewRequest) {
+        if (overviewRequest > 0) open(Destination.OVERVIEW)
     }
 
     Scaffold(
@@ -70,8 +74,8 @@ internal fun ChargeSentinelApp(viewModel: ChargeSentinelViewModel) {
         topBar = {
             AppHeader(
                 showRefresh = currentRoute == Destination.OVERVIEW.route,
-                refreshEnabled = !state.isBusy && state.authorization != AuthorizationState.MISSING,
-                onRefresh = viewModel::query,
+                refreshEnabled = state.canRefresh,
+                onRefresh = viewModel::refresh,
             )
         },
         bottomBar = {
@@ -97,14 +101,24 @@ internal fun ChargeSentinelApp(viewModel: ChargeSentinelViewModel) {
             composable(Destination.OVERVIEW.route) {
                 DashboardScreen(
                     state = state,
-                    onRefresh = viewModel::query,
+                    onRefresh = viewModel::refresh,
                     onFavorite = viewModel::toggleFavorite,
+                    onDashboardChange = viewModel::updateDashboard,
                     onSettings = { open(Destination.SETTINGS) },
                     onMonitor = { open(Destination.MONITORING) },
+                    onStopMonitoring = { viewModel.stopMonitoring() },
                 )
             }
             composable(Destination.MONITORING.route) {
-                MonitoringScreen(state.stations, state.monitor, viewModel::updateMonitor) { open(Destination.OVERVIEW) }
+                MonitoringScreen(
+                    state = state,
+                    onChange = viewModel::updateMonitor,
+                    onStart = viewModel::startMonitoring,
+                    onStop = { viewModel.stopMonitoring() },
+                    onRetry = viewModel::refresh,
+                    onOverview = { open(Destination.OVERVIEW) },
+                    onSettings = { open(Destination.SETTINGS) },
+                )
             }
             composable(Destination.HISTORY.route) { HistoryScreen(state.history, viewModel::clearHistory) }
             composable(Destination.SETTINGS.route) { SettingsScreen(state, viewModel) }

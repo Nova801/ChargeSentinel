@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.ChargeSentinel" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.ChargeSentinel.Base" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/charge_splash_background</item>
+    </style>
+
+    <style name="Theme.ChargeSentinel" parent="Theme.ChargeSentinel.Base" />
 </resources>

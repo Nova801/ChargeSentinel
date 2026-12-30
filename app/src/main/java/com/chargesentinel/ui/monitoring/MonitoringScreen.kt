@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -25,33 +26,79 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import com.chargesentinel.domain.model.StationSnapshot
-import com.chargesentinel.ui.AlertMode
-import com.chargesentinel.ui.MonitorSettings
+import com.chargesentinel.domain.monitor.AlertMode
+import com.chargesentinel.domain.monitor.FilterEngine
+import com.chargesentinel.domain.monitor.MonitorFilter
+import com.chargesentinel.data.session.AuthorizationState
+import com.chargesentinel.data.session.ChargeSentinelState
+import com.chargesentinel.data.session.MonitorSettings
 import com.chargesentinel.ui.components.PageHeading
 import com.chargesentinel.ui.components.PageList
 import com.chargesentinel.ui.components.Panel
 import com.chargesentinel.ui.components.SupportingText
+import com.chargesentinel.ui.components.displayTime
 import com.chargesentinel.ui.components.formatDistance
+import com.chargesentinel.ui.components.retryDeadlineText
 
 @Composable
 internal fun MonitoringScreen(
-    stations: List<StationSnapshot>,
-    settings: MonitorSettings,
+    state: ChargeSentinelState,
     onChange: (MonitorSettings) -> Unit,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
     onOverview: () -> Unit,
+    onSettings: () -> Unit,
 ) {
+    val stations = state.stations
+    val settings = state.monitor
     var search by rememberSaveable { mutableStateOf("") }
-    val byDistance = remember(stations, settings.maxDistanceMeters) {
-        val limit = settings.maxDistanceMeters
-        stations.filter { limit == null || it.distanceMeters <= limit }.sortedBy { it.distanceMeters }
+    val candidates = remember(stations, settings.maxDistanceMeters, settings.favoriteOnly, state.favoriteIds) {
+        val filter = MonitorFilter(
+            maxDistanceMeters = settings.maxDistanceMeters,
+            favoriteIds = state.favoriteIds.takeIf { settings.favoriteOnly },
+        )
+        FilterEngine.select(stations, filter).sortedBy { it.distanceMeters }
     }
-    val eligibleIds = remember(byDistance) { byDistance.mapTo(hashSetOf()) { it.qrNo } }
-    val visible = byDistance.filter { it.stationName.contains(search.trim(), ignoreCase = true) || it.qrNo.contains(search.trim()) }
+    val eligibleIds = remember(candidates) { candidates.mapTo(hashSetOf()) { it.qrNo } }
+    val visible = candidates.filter { it.stationName.contains(search.trim(), ignoreCase = true) || it.qrNo.contains(search.trim()) }
     val outside = settings.selectedIds.count { it !in eligibleIds }
 
     PageList {
-        item { PageHeading("监控配置", "自动监控尚未启用，可以先设置关注设备和提醒规则。") }
+        item { PageHeading("监控配置", "锁屏后继续查询，空闲变化会发送通知并记入历史。") }
+        item {
+            Panel {
+                Text(state.monitorMessage, style = MaterialTheme.typography.titleMedium)
+                if (state.isMonitoring) {
+                    val retryAt = state.monitorRetryAt
+                    if (retryAt != null && !state.monitorRetryQueued) {
+                        SupportingText("预计 ${retryAt.displayTime()} 自动重试。")
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onStop) { Text("停止监控") }
+                        if (state.canRetryMonitor) TextButton(onClick = onRetry) { Text("重试查询") }
+                    }
+                } else {
+                    Button(onClick = onStart, enabled = state.canStartMonitoring) { Text("开始监控") }
+                    state.retryNotBefore?.let { SupportingText(it.retryDeadlineText()) }
+                    val authorizationHint = when (state.authorization) {
+                        AuthorizationState.MISSING -> "请在设置中导入授权并验证。"
+                        AuthorizationState.UNVERIFIED -> "授权文件已导入，请在设置中点击「验证授权」。"
+                        AuthorizationState.NEEDS_ATTENTION -> "请在设置中更新授权并重新验证。"
+                        AuthorizationState.VERIFIED -> null
+                    }
+                    when {
+                        state.isImporting -> SupportingText("正在导入授权…")
+                        state.isQuerying -> SupportingText("正在查询设备，完成后可开始监控。")
+                        authorizationHint != null -> {
+                            SupportingText(authorizationHint)
+                            TextButton(onClick = onSettings) { Text("前往设置") }
+                        }
+                        state.needsMonitorNotifications -> TextButton(onClick = onSettings) { Text("前往通知设置") }
+                    }
+                }
+            }
+        }
         item {
             Panel {
                 Text("当前配置", style = MaterialTheme.typography.titleMedium)
@@ -60,9 +107,12 @@ internal fun MonitoringScreen(
                 val first = if (settings.notifyOnFirstQuery) "首次提醒开启" else "首次提醒关闭"
                 val mode = if (settings.alertMode == AlertMode.THRESHOLD) "达到 ${settings.minFree} 个空闲位" else settings.alertMode.title
                 SupportingText("$limit · $mode · $first")
-                if (outside > 0) SupportingText("有 $outside 台已选设备不在当前查询结果或距离范围内。")
+                if (settings.selectedIds.isEmpty()) SupportingText("监控全部符合条件的设备。")
+                if (settings.favoriteOnly) SupportingText("仅监控收藏设备")
+                if (outside > 0) SupportingText("有 $outside 台已选设备不符合当前设备筛选条件。")
             }
         }
+        if (state.isMonitoring) return@PageList
         item {
             Panel {
                 ChoiceChips("查询间隔", listOf(60, 120, 300), settings.intervalSeconds, { "$it 秒" }) {
@@ -74,6 +124,7 @@ internal fun MonitoringScreen(
                 ChoiceChips("最大距离", listOf(null, 200, 500, 1000), settings.maxDistanceMeters, { it?.let { meters -> "$meters 米" } ?: "不限" }) {
                     onChange(settings.copy(maxDistanceMeters = it))
                 }
+                FilterChip(settings.favoriteOnly, { onChange(settings.copy(favoriteOnly = !settings.favoriteOnly)) }, label = { Text("仅监控收藏") })
             }
         }
         item {
@@ -136,6 +187,20 @@ internal fun MonitoringScreen(
         }
     }
 }
+
+private val AlertMode.title: String
+    get() = when (this) {
+        AlertMode.INCREASE -> "新增空闲"
+        AlertMode.FROM_FULL -> "从满载到空闲"
+        AlertMode.THRESHOLD -> "达到空闲阈值"
+    }
+
+private val AlertMode.description: String
+    get() = when (this) {
+        AlertMode.INCREASE -> "空闲位比上次增加时记录"
+        AlertMode.FROM_FULL -> "空闲位从 0 增加到 1 个或更多时记录"
+        AlertMode.THRESHOLD -> "空闲位从低于阈值增加到阈值时记录"
+    }
 
 @Composable
 private fun <T> ChoiceChips(title: String, choices: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {

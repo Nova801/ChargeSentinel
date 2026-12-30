@@ -4,6 +4,7 @@ class ChargingException internal constructor(
     val kind: Kind,
     message: String,
     val httpStatus: Int? = null,
+    internal val retryAfter: String? = null,
 ) : Exception(message) {
     enum class Kind(val retryable: Boolean) {
         INVALID_REQUEST(false),

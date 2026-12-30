@@ -75,12 +75,13 @@ internal fun StatusLabel(label: String, background: Color, foreground: Color) {
 }
 
 @Composable
-internal fun WarningPanel(title: String, description: String) {
+internal fun WarningPanel(title: String, description: String, content: @Composable ColumnScope.() -> Unit = {}) {
     val colors = LocalStatusColors.current
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = colors.warningBackground, contentColor = colors.warningText) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(description, style = MaterialTheme.typography.bodyMedium)
+            content()
         }
     }
 }
@@ -99,6 +100,8 @@ internal fun ConfirmAction(title: String, description: String, action: String, o
 private val LOCAL_TIMESTAMP = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
 
 internal fun Instant.displayTime(): String = LOCAL_TIMESTAMP.format(atZone(ZoneId.systemDefault()))
+
+internal fun Instant.retryDeadlineText(): String = "服务器要求等到 ${displayTime()} 再查询。"
 
 internal fun formatDistance(meters: Double): String = if (meters < 1000) {
     String.format(Locale.getDefault(), "%.0f 米", meters)
